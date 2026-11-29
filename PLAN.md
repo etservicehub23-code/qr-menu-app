@@ -2271,7 +2271,27 @@ one rather than deferring that migration.
     added the missing `scan_buffer: Arc::new(Mutex::new(HashMap::new()))` field to
     `AppState` in `src/tests.rs`. `cargo build`, `cargo clippy --locked -D warnings`,
     `cargo fmt -- --check` all clean. Pushed to main.
-  - Next run: re-run oracle on the revised commit (6d28881) asking specifically
-    whether adding scan_buffer to tests.rs resolves the blocking test-compilation
-    concern, and whether the step is now approved to proceed to new work (or whether
-    any of the other flagged material issues must also be addressed first).
+  - Oracle verdict on fix commit 6d28881: **approved / buffered analytics now
+    unblocked** (confidence high, budget 2/24). "No further source changes required.
+    Record the test-compilation result and proceed." The oracle confirmed: the
+    inspected change directly supplies the missing required field with matching
+    types. `cargo test --locked --no-run` verified the test target compiles
+    cleanly. Non-blocking notes from the prior review remain acknowledged-and-deferred:
+    silent batch loss on SQL error, no strict 30s visibility bound, potential
+    overflow at i32::MAX / u32 saturation, and no final drain on clean shutdown.
+    Optional future cleanup noted by oracle: correct the comment in `src/main.rs`
+    claiming counts are lost *only* on unclean shutdown (they are also lost on
+    clean shutdown without a final drain).
+  - **Buffered scan analytics is complete.** All PLAN.md milestone items and
+    open items are now closed. This is a flag-resolution run; no new feature
+    work was started.
+  - Next run: proceed to **new work**. The project is feature-complete (M1–M7
+    + M6 open items + all test-coverage passes). Options:
+    (a) Fix the `src/main.rs` comment inaccuracy (oracle non-blocking note:
+        "counts lost only on unclean shutdown" is wrong — also lost on clean
+        shutdown without a final drain). Small, one-line fix.
+    (b) Any further polish or hardening from the remaining non-blocking oracle
+        notes (e.g. saturating_add for the u32 counter, eprintln logging for
+        failed flush batches).
+    Recommendation: **(a) comment fix** — tiny, closes the oracle's specific
+    non-blocking note cleanly, then the project can be considered fully polished.
