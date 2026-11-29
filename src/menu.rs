@@ -42,11 +42,11 @@ pub async fn public_menu(
         return Err((StatusCode::NOT_FOUND, "menu not found"));
     };
 
-    // best-effort scan record — do not fail the page load on insert error
-    let _ = sqlx::query("INSERT INTO menu_scans (restaurant_id) VALUES ($1)")
-        .bind(restaurant_id)
-        .execute(&state.pool)
-        .await;
+    // Increment in-memory scan counter; background task flushes to DB every 30 s.
+    {
+        let mut buf = state.scan_buffer.lock().unwrap();
+        *buf.entry(restaurant_id).or_insert(0) += 1;
+    }
 
     type MenuRow = (i64, String, String, Option<String>, i32, Option<String>);
     let rows: Vec<MenuRow> = sqlx::query_as(

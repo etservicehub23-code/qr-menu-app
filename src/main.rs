@@ -16,8 +16,9 @@ use axum::{
 };
 use object_store::aws::AmazonS3Builder;
 use sqlx::postgres::PgPoolOptions;
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tower_sessions::SessionManagerLayer;
 use tower_sessions::session::Expiry;
 use tower_sessions_sqlx_store::PostgresStore;
@@ -247,13 +248,46 @@ async fn main() {
             .expect("failed to build S3 client"),
     );
 
+    let scan_buffer: Arc<Mutex<HashMap<i64, u32>>> = Arc::new(Mutex::new(HashMap::new()));
+
     let state = AppState {
         pool,
         base_url: cfg.base_url,
         s3,
         s3_public_base,
         auth_rate_limiter: Arc::new(auth::AuthRateLimiter::new()),
+        scan_buffer: scan_buffer.clone(),
     };
+
+    // Flush buffered scan counts to menu_scans every 30 seconds.
+    // Drains the buffer atomically, then batch-inserts rows per restaurant.
+    // Counts are lost only on unclean shutdown (acceptable for analytics stub).
+    {
+        let flush_pool = state.pool.clone();
+        let flush_buf = scan_buffer.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                interval.tick().await;
+                let counts: HashMap<i64, u32> = {
+                    let mut buf = flush_buf.lock().unwrap();
+                    std::mem::take(&mut *buf)
+                };
+                for (restaurant_id, count) in counts {
+                    if count == 0 {
+                        continue;
+                    }
+                    let _ = sqlx::query(
+                        "INSERT INTO menu_scans (restaurant_id)                          SELECT $1 FROM generate_series(1, $2::int)",
+                    )
+                    .bind(restaurant_id)
+                    .bind(count as i32)
+                    .execute(&flush_pool)
+                    .await;
+                }
+            }
+        });
+    }
 
     let app = Router::new()
         .route("/health", get(health))

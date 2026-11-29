@@ -9,8 +9,9 @@ use axum::response::{Html, IntoResponse, Redirect};
 use dashmap::DashMap;
 use serde::Deserialize;
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tower_sessions::Session;
 
@@ -62,6 +63,8 @@ pub struct AppState {
     /// App-generated (not user input) — safe to embed in img src.
     pub s3_public_base: String,
     pub auth_rate_limiter: Arc<AuthRateLimiter>,
+    /// In-memory scan buffer: restaurant_id → pending count. Flushed to DB by background task.
+    pub scan_buffer: Arc<Mutex<HashMap<i64, u32>>>,
 }
 
 #[derive(Template)]
