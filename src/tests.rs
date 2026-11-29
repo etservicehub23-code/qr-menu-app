@@ -4,7 +4,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 use tower_sessions::SessionManagerLayer;
 use tower_sessions_sqlx_store::PostgresStore;
@@ -23,6 +24,7 @@ async fn menu_test_app(pool: PgPool) -> Router {
         s3,
         s3_public_base: "http://localhost:9000/test".to_string(),
         auth_rate_limiter: Arc::new(crate::auth::AuthRateLimiter::new()),
+        scan_buffer: Arc::new(Mutex::new(HashMap::new())),
     };
     Router::new()
         .route("/m/{slug}", get(crate::menu::public_menu))
