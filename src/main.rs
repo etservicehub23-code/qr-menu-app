@@ -277,13 +277,16 @@ async fn main() {
                     if count == 0 {
                         continue;
                     }
-                    let _ = sqlx::query(
+                    if let Err(e) = sqlx::query(
                         "INSERT INTO menu_scans (restaurant_id)                          SELECT $1 FROM generate_series(1, $2::int)",
                     )
                     .bind(restaurant_id)
                     .bind(count as i32)
                     .execute(&flush_pool)
-                    .await;
+                    .await
+                    {
+                        eprintln!("scan flush error (restaurant_id={restaurant_id}): {e}");
+                    }
                 }
             }
         });
