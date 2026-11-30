@@ -261,7 +261,7 @@ async fn main() {
 
     // Flush buffered scan counts to menu_scans every 30 seconds.
     // Drains the buffer atomically, then batch-inserts rows per restaurant.
-    // Counts are lost only on unclean shutdown (acceptable for analytics stub).
+    // Counts buffered between flushes are lost on any shutdown (no final drain); acceptable for analytics stub.
     {
         let flush_pool = state.pool.clone();
         let flush_buf = scan_buffer.clone();
