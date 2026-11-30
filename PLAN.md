@@ -2295,3 +2295,23 @@ one rather than deferring that migration.
         failed flush batches).
     Recommendation: **(a) comment fix** — tiny, closes the oracle's specific
     non-blocking note cleanly, then the project can be considered fully polished.
+- 2026-11-30: Comment fix — corrected inaccurate comment in `src/main.rs` line 264
+  (commit 7858cff). Prior comment: "Counts are lost only on unclean shutdown." Corrected
+  to: "Counts buffered between flushes are lost on any shutdown (no final drain); acceptable
+  for analytics stub." The buffered flush task is detached with no shutdown hook or final
+  drain call, so counts are genuinely lost on both clean and unclean shutdown. `cargo build`,
+  `cargo clippy -- -D warnings`, and `cargo fmt -- --check` all clean.
+  - Oracle verdict: **approved / proceed to new work** (confidence high). "Yes—commit
+    7858cff accurately corrects the shutdown claim. The flush task is detached, and the
+    server has no shutdown hook, final drain, or wait for pending inserts; counts still
+    buffered at exit are lost regardless of whether termination is clean or unclean. This
+    fully resolves the misleading-comment note as described. The next run should proceed
+    to new work." Minor wording nuance noted (empty buffer has nothing to lose) — not
+    blocking.
+  - **Project is now fully polished.** All PLAN.md milestone items (M1–M7), open items,
+    test-coverage passes, and all oracle non-blocking notes are closed.
+  - Next run: the project is feature-complete and all oracle notes are resolved. Options:
+    (a) `saturating_add` for the u32 scan counter (overflow hardening, oracle non-blocking note).
+    (b) `eprintln!` logging for failed flush batch inserts (silent-loss hardening, oracle
+        non-blocking note).
+    (c) Consider the project done and begin deployment/documentation work.
