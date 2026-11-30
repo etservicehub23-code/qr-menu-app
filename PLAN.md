@@ -2315,3 +2315,22 @@ one rather than deferring that migration.
     (b) `eprintln!` logging for failed flush batch inserts (silent-loss hardening, oracle
         non-blocking note).
     (c) Consider the project done and begin deployment/documentation work.
+- 2026-11-30 (evening): Scan flush error logging (commit 4a605f2). Replaced `let _ =
+  sqlx::query(...).await` with `if let Err(e) = sqlx::query(...).await { eprintln!(...) }`
+  in the 30-second buffered flush task. Failed batch inserts now log to stderr with
+  restaurant_id context instead of being silently discarded. Best-effort semantics are
+  unchanged — counts are still dropped after a failed insert; no retry is added. `cargo
+  build`, `cargo clippy -- -D warnings`, and `cargo fmt -- --check` all clean.
+  - Oracle verdict: **approved / proceed to new work** (confidence high). "Accept commit
+    4a605f2; the next run may proceed to new work. The change correctly reports SQL
+    execution errors while preserving best-effort persistence: drained counts are still
+    discarded after a failed insert, and processing continues. Format captures are valid;
+    restaurant_id is an i64 copied into .bind(), and neither capture introduces a
+    borrow/lifetime issue across .await. This resolves the silent loss concern, but does
+    not prevent loss; retry is unnecessary for the stated scope." Minor new edge noted:
+    eprintln! can panic if writing to stderr fails, which would terminate the background
+    task — non-blocking, behavior is not strictly identical under logging failure.
+  - Next run: proceed to **new work**. Remaining oracle non-blocking note:
+    (a) `saturating_add` for the u32 scan counter (overflow hardening — `u32` increment
+        can panic under overflow checks in debug builds, poisoning the mutex). Otherwise,
+        all PLAN.md milestone items and all prior oracle notes are closed.
