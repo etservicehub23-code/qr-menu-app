@@ -2334,3 +2334,26 @@ one rather than deferring that migration.
     (a) `saturating_add` for the u32 scan counter (overflow hardening — `u32` increment
         can panic under overflow checks in debug builds, poisoning the mutex). Otherwise,
         all PLAN.md milestone items and all prior oracle notes are closed.
+- 2026-12-01: saturating_add for u32 scan counter (commit 482ce69). Replaced
+  `*buf.entry(restaurant_id).or_insert(0) += 1` with:
+    `let c = buf.entry(restaurant_id).or_insert(0); *c = c.saturating_add(1);`
+  in `src/menu.rs` (public_menu handler). This prevents a panic under debug-build
+  overflow checks that would poison the Mutex. At u32::MAX further increments
+  are silently capped — acceptable for approximate analytics. `cargo build`,
+  `cargo clippy -- -D warnings`, and `cargo fmt -- --check` all clean.
+  - Oracle verdict (commit 482ce69): **approved / proceed to new work** (confidence
+    high, budget 1/24). "This change correctly prevents the u32 increment overflow
+    panic in debug builds and avoids wrapping in release builds. The two-line form
+    is idiomatic. Keep this commit and proceed."
+  - Non-blocking notes from oracle:
+    1. **Existing persistence bug (material):** `src/main.rs:284` casts `u32` to
+       `i32` for the `generate_series` argument. Counts above `i32::MAX` go
+       negative, producing zero rows — the entire drained batch is silently lost.
+       Oracle recommends: bind `i64::from(count)` and store in a `BIGINT` column.
+    2. Intentional undercount at saturation — acceptable for approximate analytics.
+    3. Weak 30-second window assumption — slow DB flushes delay subsequent drains.
+    4. No boundary regression test added yet — oracle suggests testing at 0, u32::MAX-1, u32::MAX.
+  - Next run: fix the `u32` → `i32` cast in the flush code (`src/main.rs:284`).
+    Bind `i64::from(count)` and confirm `generate_series` receives a non-negative
+    argument even at extreme accumulated counts. This is the oracle's highest-priority
+    concrete next action.
