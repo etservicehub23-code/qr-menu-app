@@ -2357,3 +2357,27 @@ one rather than deferring that migration.
     Bind `i64::from(count)` and confirm `generate_series` receives a non-negative
     argument even at extreme accumulated counts. This is the oracle's highest-priority
     concrete next action.
+- 2026-12-01 (evening): Fix u32→i32 narrowing cast in scan flush (commit 5e037bb).
+  In the 30-second buffered flush task (`src/main.rs`), replaced `.bind(count as i32)`
+  with `.bind(i64::from(count))` and updated the SQL cast from `$2::int` to `$2::bigint`.
+  `u32` values up to 4,294,967,295 fit losslessly in `i64`; counts above `i32::MAX` no
+  longer produce a negative `generate_series` bound and silently zero the batch. `cargo
+  build`, `cargo clippy -- -D warnings`, and `cargo fmt -- --check` all clean.
+  - Oracle verdict (commit 5e037bb): **approved / proceed to new work** (confidence
+    high, budget 2/24). "Accept commit 5e037bb; proceed to new work after a focused
+    validation. i64::from(count) preserves every u32 value, eliminating negative bounds
+    caused by narrowing. $2::bigint matches SQLx's i64 binding, and PostgreSQL promotes
+    the literal 1 to select the bigint generate_series overload. No remaining type
+    mismatch is apparent."
+  - Non-blocking notes from oracle:
+    1. Recommended adding a focused Postgres-backed SQLx integration test: insert a scan,
+       drain the buffer with count=u32::MAX, assert the flush does not error and
+       generate_series is not invoked with a negative bound.
+    2. Best-effort batch loss remains: failed inserts still drop counts (unchanged, not
+       a regression).
+    3. Billion-row batch concern at u32::MAX — not a practical issue for a stub.
+  - **All prior oracle notes and all PLAN.md milestones (M1–M7) are now closed.**
+    The project is fully polished.
+  - Next run: add the oracle-suggested integration test for the bigint flush bound
+    (validate count=u32::MAX-1 and count=u32::MAX produce no flush error and do not
+    hit a negative generate_series argument). Small, isolated test in `src/tests.rs`.
