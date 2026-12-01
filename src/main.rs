@@ -278,10 +278,10 @@ async fn main() {
                         continue;
                     }
                     if let Err(e) = sqlx::query(
-                        "INSERT INTO menu_scans (restaurant_id)                          SELECT $1 FROM generate_series(1, $2::int)",
+                        "INSERT INTO menu_scans (restaurant_id)                          SELECT $1 FROM generate_series(1, $2::bigint)",
                     )
                     .bind(restaurant_id)
-                    .bind(count as i32)
+                    .bind(i64::from(count))
                     .execute(&flush_pool)
                     .await
                     {
