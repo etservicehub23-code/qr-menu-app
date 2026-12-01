@@ -45,7 +45,8 @@ pub async fn public_menu(
     // Increment in-memory scan counter; background task flushes to DB every 30 s.
     {
         let mut buf = state.scan_buffer.lock().unwrap();
-        *buf.entry(restaurant_id).or_insert(0) += 1;
+        let c = buf.entry(restaurant_id).or_insert(0);
+        *c = c.saturating_add(1);
     }
 
     type MenuRow = (i64, String, String, Option<String>, i32, Option<String>);
