@@ -198,6 +198,24 @@ pub(crate) fn scan_flush_bound(count: u32) -> i64 {
     i64::from(count)
 }
 
+/// Inserts `count` scan rows for `restaurant_id` into menu_scans using generate_series.
+/// Owns the SQL and the scan_flush_bound() binding; called by both the flush task and tests
+/// so a regression at either the SQL or the binding is caught by the test suite.
+pub(crate) async fn flush_scan_batch(
+    pool: &sqlx::PgPool,
+    restaurant_id: i64,
+    count: u32,
+) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "INSERT INTO menu_scans (restaurant_id)          SELECT $1 FROM generate_series(1, $2::bigint)",
+    )
+    .bind(restaurant_id)
+    .bind(scan_flush_bound(count))
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
 #[tokio::main]
 async fn main() {
     let cfg = collect_env_config().unwrap_or_else(|errors| {
@@ -284,14 +302,7 @@ async fn main() {
                     if count == 0 {
                         continue;
                     }
-                    if let Err(e) = sqlx::query(
-                        "INSERT INTO menu_scans (restaurant_id)                          SELECT $1 FROM generate_series(1, $2::bigint)",
-                    )
-                    .bind(restaurant_id)
-                    .bind(scan_flush_bound(count))
-                    .execute(&flush_pool)
-                    .await
-                    {
+                    if let Err(e) = flush_scan_batch(&flush_pool, restaurant_id, count).await {
                         eprintln!("scan flush error (restaurant_id={restaurant_id}): {e}");
                     }
                 }

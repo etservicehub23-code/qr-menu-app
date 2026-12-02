@@ -102,8 +102,8 @@ fn scan_flush_bound_boundaries() {
     assert_eq!(crate::scan_flush_bound(u32::MAX), 4_294_967_295_i64);
 }
 
-/// Integration test: the flush SQL runs without error and inserts the expected row count.
-/// Uses the same scan_flush_bound() function as the production background task.
+/// Integration test: calls the production flush_scan_batch() function directly.
+/// Catches regressions at the call site (SQL, binding) that the boundary #[test] cannot detect.
 #[sqlx::test(migrations = "./migrations")]
 async fn scan_flush_bigint_bound_does_not_overflow(pool: PgPool) {
     // Seed a user and restaurant for the FK constraint.
@@ -130,23 +130,13 @@ async fn scan_flush_bigint_bound_does_not_overflow(pool: PgPool) {
             .await
             .unwrap();
 
-    // Run the actual flush SQL (same statement as the background task) with a small count.
-    // Verifies the query string, $2::bigint binding, and FK constraint all work correctly.
-    let count: u32 = 3;
-    let result = sqlx::query(
-        "INSERT INTO menu_scans (restaurant_id) \
-         SELECT $1 FROM generate_series(1, $2::bigint)",
-    )
-    .bind(restaurant_id)
-    .bind(crate::scan_flush_bound(count))
-    .execute(&pool)
-    .await;
-    assert!(
-        result.is_ok(),
-        "flush SQL must not error: {:?}",
-        result.err()
-    );
-    assert_eq!(result.unwrap().rows_affected(), 3);
+    // Call the production flush function directly — same SQL, same binding, same function
+    // used by the background task. A regression at the call site (e.g. revert to count as i32)
+    // breaks this test because flush_scan_batch is the shared implementation.
+    let rows = crate::flush_scan_batch(&pool, restaurant_id, 3)
+        .await
+        .expect("flush_scan_batch must not error");
+    assert_eq!(rows, 3);
 }
 
 /// A published restaurant is visible to the public — 200 with restaurant name in body.
