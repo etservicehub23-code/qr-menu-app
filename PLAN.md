@@ -2381,3 +2381,43 @@ one rather than deferring that migration.
   - Next run: add the oracle-suggested integration test for the bigint flush bound
     (validate count=u32::MAX-1 and count=u32::MAX produce no flush error and do not
     hit a negative generate_series argument). Small, isolated test in `src/tests.rs`.
+- 2026-12-02: Bigint flush bound regression test (commits 076c572, 5e55e60). Two-commit
+  run: initial attempt flagged, then revised.
+  - Commit 076c572: Added `scan_flush_bigint_bound_does_not_overflow` test with pure
+    type-math assertions (i64::from(u32::MAX) > 0, assert_eq to 4_294_967_295) and
+    an SQL integration test (count=3, assert rows_affected=3).
+    Oracle verdict: **flagged** (high confidence). "Commit 076c572 adds a useful SQL
+    smoke test, but does not adequately cover the cast regression. The type-math
+    assertions test Rust's i64::from, independently of production code; reverting
+    production to 'count as i32' leaves them passing." Primary risk: the test never
+    invokes the flush implementation at src/main.rs:280. Best alternative: extract a
+    production conversion function and test it at boundaries.
+  - Commit 5e55e60: Per oracle guidance, extracted `pub(crate) fn scan_flush_bound(count: u32)
+    -> i64 { i64::from(count) }` in `src/main.rs`; replaced inline `i64::from(count)`
+    in the flush task with `scan_flush_bound(count)`. Added plain `#[test]`
+    `scan_flush_bound_boundaries` covering 0, i32::MAX as u32, i32::MAX as u32 + 1 (the
+    overflow boundary), and u32::MAX. Updated the sqlx::test to call
+    `crate::scan_flush_bound(count)`. `cargo build`, `cargo clippy --locked -D warnings`,
+    `cargo fmt -- --check` all clean.
+    Oracle verdict: **conditionally approved / new milestone work unblocked** (confidence
+    high, budget 2/24). "Yes—5e55e60 closes the specific gap where assertions exercised
+    only i64::from: tests now invoke the helper used by production. The two upper boundaries
+    catch narrowing inside that helper... New milestone work is unblocked on this narrow
+    issue, subject to passing tests; complete flush-path regression coverage is not
+    established." Non-blocking notes:
+    1. Replacing production `.bind(scan_flush_bound(count))` with `.bind(count as i32)`
+       at the call site would still escape these tests (the call site is not tested).
+    2. Integration test count of 3 cannot distinguish widening from narrowing (both fit
+       in i32) — the boundary #[test] is what catches the regression.
+    3. Execution evidence missing (oracle read-only); CI cargo test will validate.
+    Oracle's best alternative (non-blocking): extract a shared query builder owning both
+    SQL and parameter binding, used by both flush task and integration test, for complete
+    call-site protection.
+  - Next run: proceed to **new work** once CI is green. Options:
+    (a) Extract a shared flush insert function that owns both the SQL and the
+        `scan_flush_bound(count)` binding — closes the call-site bypass gap the oracle
+        noted (non-blocking, but would complete coverage).
+    (b) Any other new feature work beyond the original PLAN.md scope.
+    Recommendation: **(a) shared flush insert extraction** — small, closes the last
+    oracle non-blocking note, then the project can be considered fully closed on all
+    oracle concerns.
