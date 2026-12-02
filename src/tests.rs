@@ -81,21 +81,31 @@ async fn menu_unpublished_restaurant_returns_404(pool: PgPool) {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
-/// Verifies the u32→i64 cast in the scan flush task does not overflow to a negative value.
-/// A narrowing `u32 as i32` cast at u32::MAX produces -1, making generate_series return 0
-/// rows and silently dropping the batch. `i64::from(count)` preserves all u32 values.
-/// Also runs the actual flush SQL with a small count to confirm end-to-end query correctness.
+/// Verifies scan_flush_bound() preserves u32 values without narrowing to i32.
+/// A regression to `count as i32` produces i32::MIN at i32::MAX+1 and -1 at u32::MAX,
+/// silently zeroing those generate_series calls and dropping buffered scan batches.
+/// The boundary #[test] tests the production conversion; the sqlx::test runs the SQL.
+#[test]
+fn scan_flush_bound_boundaries() {
+    // Boundary values that distinguish i64::from from the regressed `count as i32` cast.
+    assert_eq!(crate::scan_flush_bound(0), 0_i64);
+    assert_eq!(
+        crate::scan_flush_bound(i32::MAX as u32),
+        i64::from(i32::MAX)
+    );
+    // i32::MAX+1 would overflow to i32::MIN (-2147483648) with `count as i32`:
+    assert_eq!(
+        crate::scan_flush_bound(i32::MAX as u32 + 1),
+        2_147_483_648_i64
+    );
+    // u32::MAX would become -1 with `count as i32`:
+    assert_eq!(crate::scan_flush_bound(u32::MAX), 4_294_967_295_i64);
+}
+
+/// Integration test: the flush SQL runs without error and inserts the expected row count.
+/// Uses the same scan_flush_bound() function as the production background task.
 #[sqlx::test(migrations = "./migrations")]
 async fn scan_flush_bigint_bound_does_not_overflow(pool: PgPool) {
-    // Type-math assertions: i64::from(u32::MAX) must be positive, not -1 (the i32 overflow
-    // value). These catch a regression back to `count as i32`.
-    assert!(
-        i64::from(u32::MAX - 1) > 0,
-        "u32::MAX-1 must be positive as i64"
-    );
-    assert!(i64::from(u32::MAX) > 0, "u32::MAX must be positive as i64");
-    assert_eq!(i64::from(u32::MAX), 4_294_967_295_i64);
-
     // Seed a user and restaurant for the FK constraint.
     sqlx::query("INSERT INTO users (email, password_hash) VALUES ('flushbig@test.local', 'x')")
         .execute(&pool)
@@ -128,7 +138,7 @@ async fn scan_flush_bigint_bound_does_not_overflow(pool: PgPool) {
          SELECT $1 FROM generate_series(1, $2::bigint)",
     )
     .bind(restaurant_id)
-    .bind(i64::from(count))
+    .bind(crate::scan_flush_bound(count))
     .execute(&pool)
     .await;
     assert!(

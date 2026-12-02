@@ -191,6 +191,13 @@ fn collect_env_config() -> Result<EnvConfig, Vec<String>> {
     })
 }
 
+/// Converts a u32 scan count to the i64 expected by generate_series($2::bigint).
+/// Extracting this as a named function ensures tests invoke the same conversion as the
+/// production flush task; a revert to `count as i32` causes the boundary tests to fail.
+pub(crate) fn scan_flush_bound(count: u32) -> i64 {
+    i64::from(count)
+}
+
 #[tokio::main]
 async fn main() {
     let cfg = collect_env_config().unwrap_or_else(|errors| {
@@ -281,7 +288,7 @@ async fn main() {
                         "INSERT INTO menu_scans (restaurant_id)                          SELECT $1 FROM generate_series(1, $2::bigint)",
                     )
                     .bind(restaurant_id)
-                    .bind(i64::from(count))
+                    .bind(scan_flush_bound(count))
                     .execute(&flush_pool)
                     .await
                     {
