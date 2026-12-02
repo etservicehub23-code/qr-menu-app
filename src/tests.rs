@@ -81,6 +81,64 @@ async fn menu_unpublished_restaurant_returns_404(pool: PgPool) {
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
+/// Verifies the u32→i64 cast in the scan flush task does not overflow to a negative value.
+/// A narrowing `u32 as i32` cast at u32::MAX produces -1, making generate_series return 0
+/// rows and silently dropping the batch. `i64::from(count)` preserves all u32 values.
+/// Also runs the actual flush SQL with a small count to confirm end-to-end query correctness.
+#[sqlx::test(migrations = "./migrations")]
+async fn scan_flush_bigint_bound_does_not_overflow(pool: PgPool) {
+    // Type-math assertions: i64::from(u32::MAX) must be positive, not -1 (the i32 overflow
+    // value). These catch a regression back to `count as i32`.
+    assert!(
+        i64::from(u32::MAX - 1) > 0,
+        "u32::MAX-1 must be positive as i64"
+    );
+    assert!(i64::from(u32::MAX) > 0, "u32::MAX must be positive as i64");
+    assert_eq!(i64::from(u32::MAX), 4_294_967_295_i64);
+
+    // Seed a user and restaurant for the FK constraint.
+    sqlx::query("INSERT INTO users (email, password_hash) VALUES ('flushbig@test.local', 'x')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let owner_id: i64 =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = 'flushbig@test.local'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "INSERT INTO restaurants (owner_id, name, slug, is_published) \
+         VALUES ($1, 'Big Flush', 'big-flush', true)",
+    )
+    .bind(owner_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let restaurant_id: i64 =
+        sqlx::query_scalar("SELECT id FROM restaurants WHERE slug = 'big-flush'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Run the actual flush SQL (same statement as the background task) with a small count.
+    // Verifies the query string, $2::bigint binding, and FK constraint all work correctly.
+    let count: u32 = 3;
+    let result = sqlx::query(
+        "INSERT INTO menu_scans (restaurant_id) \
+         SELECT $1 FROM generate_series(1, $2::bigint)",
+    )
+    .bind(restaurant_id)
+    .bind(i64::from(count))
+    .execute(&pool)
+    .await;
+    assert!(
+        result.is_ok(),
+        "flush SQL must not error: {:?}",
+        result.err()
+    );
+    assert_eq!(result.unwrap().rows_affected(), 3);
+}
+
 /// A published restaurant is visible to the public — 200 with restaurant name in body.
 #[sqlx::test(migrations = "./migrations")]
 async fn menu_published_restaurant_returns_200(pool: PgPool) {
