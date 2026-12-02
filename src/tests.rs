@@ -133,8 +133,9 @@ async fn scan_flush_batch_inserts_expected_rows(pool: PgPool) {
             .unwrap();
 
     // Call the production flush function directly — same SQL, same binding, same function
-    // used by the background task. A regression at the call site (e.g. revert to count as i32)
-    // breaks this test because flush_scan_batch is the shared implementation.
+    // used by the background task. Note: count=3 fits in both i32 and i64, so a narrowing
+    // revert to 'count as i32' is caught by Clippy (cast_possible_wrap deny guard on
+    // flush_scan_batch), not by this runtime assertion.
     let rows = crate::flush_scan_batch(&pool, restaurant_id, 3)
         .await
         .expect("flush_scan_batch must not error");
