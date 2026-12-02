@@ -102,10 +102,12 @@ fn scan_flush_bound_boundaries() {
     assert_eq!(crate::scan_flush_bound(u32::MAX), 4_294_967_295_i64);
 }
 
-/// Integration test: calls the production flush_scan_batch() function directly.
-/// Catches regressions at the call site (SQL, binding) that the boundary #[test] cannot detect.
+/// Integration test: calls the production flush_scan_batch() function with count=3 and
+/// asserts it inserts exactly 3 rows without error. Verifies the SQL, FK constraint,
+/// and production function execute correctly end-to-end (the boundary #[test] covers
+/// overflow protection; this test covers normal execution through the shared function).
 #[sqlx::test(migrations = "./migrations")]
-async fn scan_flush_bigint_bound_does_not_overflow(pool: PgPool) {
+async fn scan_flush_batch_inserts_expected_rows(pool: PgPool) {
     // Seed a user and restaurant for the FK constraint.
     sqlx::query("INSERT INTO users (email, password_hash) VALUES ('flushbig@test.local', 'x')")
         .execute(&pool)

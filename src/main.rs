@@ -192,15 +192,17 @@ fn collect_env_config() -> Result<EnvConfig, Vec<String>> {
 }
 
 /// Converts a u32 scan count to the i64 expected by generate_series($2::bigint).
-/// Extracting this as a named function ensures tests invoke the same conversion as the
-/// production flush task; a revert to `count as i32` causes the boundary tests to fail.
+/// The deny lints below make `count as i32` a compile-time error when Clippy runs,
+/// preventing a silent narrowing regression that would zero batches above i32::MAX.
+#[deny(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 pub(crate) fn scan_flush_bound(count: u32) -> i64 {
     i64::from(count)
 }
 
 /// Inserts `count` scan rows for `restaurant_id` into menu_scans using generate_series.
-/// Owns the SQL and the scan_flush_bound() binding; called by both the flush task and tests
-/// so a regression at either the SQL or the binding is caught by the test suite.
+/// Owns the SQL and the scan_flush_bound() binding; called by both the flush task and tests.
+/// The deny lints statically reject any narrowing cast on the count parameter.
+#[deny(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 pub(crate) async fn flush_scan_batch(
     pool: &sqlx::PgPool,
     restaurant_id: i64,
