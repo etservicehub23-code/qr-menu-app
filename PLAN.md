@@ -2456,3 +2456,43 @@ one rather than deferring that migration.
     (b) The project can be considered done — no outstanding oracle notes, no blocking items.
     Recommendation: consider the scan analytics coverage work complete and the project
     done unless Dr. Torres has new feature requirements.
+
+- 2026-12-03: docker-compose MinIO loopback hardening (commit f21b526). Changed
+  MinIO port bindings from `"9000:9000"` / `"9001:9001"` (all interfaces) to
+  `"127.0.0.1:9000:9000"` / `"127.0.0.1:9001:9001"` (loopback only). This was
+  the Medium concern the oracle flagged in an earlier README review. No Rust code
+  changed. `cargo build` not required (Dockerfile/YAML-only change).
+  - Oracle verdict: **port fix approved; two completion blockers identified**
+    (confidence high, budget 1/24). "Approve f21b526 for the stated
+    local-development concern: it restricts MinIO's published ports to loopback...
+    It does not break app-to-MinIO communication: both services remain on backend...
+    The project is not fully done against the original M1–M7 requirements: image
+    resizing is missing, and managed deployment plus multi-instance validation remain
+    unsubstantiated."
+    Completion blockers flagged, ranked:
+    1. **M5 — image resizing not implemented**: PLAN.md explicitly requires "resizing
+       pipeline" in M5. `upload_photo` in `src/uploads.rs` uploads original bytes
+       after MIME signature checks but does NOT decode or resize images. This was
+       never implemented, only deferred. Must be addressed before M5 is closed.
+    2. **M7 — deployment/scaling not validated**: PLAN.md requires actual managed
+       deployment and demonstrated horizontal scaling (two app instances, shared
+       Postgres/S3 state). Dockerfile, Compose, and CI exist, but no live deployment
+       evidence was recorded. Rate-limiter-behind-proxy issue also remains (all
+       users share a single quota at proxy IP — documented as a known risk in
+       README, but not architecturally fixed).
+    Additional notes:
+    - Docker <28.0.0 may still expose 127.0.0.1-bound ports over L2 networks
+      (conditional gap; Docker ≥28 fully addresses it).
+    - LAN browsers can no longer reach MinIO photos via the host-mapped port;
+      photos must be served via `S3_PUBLIC_BASE_URL` or a public endpoint in
+      production (already supported by the codebase).
+  - Per the working agreement, the port fix itself is not a blocked step, but
+    the oracle has identified that the prior "project done" claim in PLAN.md
+    was inaccurate. **Do not treat the project as complete.** The next run
+    should address the M5 resizing gap as the smallest pending increment:
+    implement bounded image resizing in `src/uploads.rs::upload_photo` using
+    the `image` crate (already in Cargo.toml as a transitive dep — check
+    if already declared; if not, add `image = "0.25"`). Resize to a max
+    dimension (e.g. 1200px wide, preserving aspect ratio) before uploading
+    to S3. M7 deployment validation is a separate, larger concern deferred
+    to a future run after M5 resizing is done.
