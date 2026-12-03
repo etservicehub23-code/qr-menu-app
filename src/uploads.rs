@@ -4,6 +4,7 @@ use crate::restaurants::require_auth;
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect};
+use image::imageops::FilterType;
 use object_store::path::Path as S3Path;
 use tower_sessions::Session;
 use uuid::Uuid;
@@ -26,6 +27,43 @@ fn detect_image_ext(data: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Maximum pixel dimension for uploaded images (longest side).
+const MAX_DIMENSION: u32 = 1200;
+
+/// Decode `data`, resize to fit within MAX_DIMENSION on each axis if needed,
+/// and return the final bytes plus the output extension.
+///
+/// Images already within bounds are returned unchanged (original bytes, original ext).
+/// Oversized images are downscaled with Lanczos3 and re-encoded as JPEG (quality 75).
+/// WebP and PNG originals are converted to JPEG when a resize is required.
+fn maybe_resize(
+    data: Vec<u8>,
+    original_ext: &'static str,
+) -> Result<(Vec<u8>, &'static str), (StatusCode, &'static str)> {
+    let img = image::load_from_memory(&data).map_err(|_| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "failed to decode image for resizing",
+        )
+    })?;
+
+    if img.width() <= MAX_DIMENSION && img.height() <= MAX_DIMENSION {
+        return Ok((data, original_ext));
+    }
+
+    let resized = img.resize(MAX_DIMENSION, MAX_DIMENSION, FilterType::Lanczos3);
+    let mut out = std::io::Cursor::new(Vec::new());
+    resized
+        .write_to(&mut out, image::ImageFormat::Jpeg)
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed to encode resized image",
+            )
+        })?;
+    Ok((out.into_inner(), "jpg"))
 }
 
 /// Accepts a multipart photo upload for a menu item and stores it in S3.
@@ -124,6 +162,9 @@ pub async fn upload_photo(
         StatusCode::UNPROCESSABLE_ENTITY,
         "unsupported image type; only JPEG, PNG, and WebP are accepted",
     ))?;
+
+    // 4b. Resize to max 1200px if needed; oversized images are re-encoded as JPEG.
+    let (photo_buf, ext) = maybe_resize(photo_buf, ext)?;
 
     // 5. Reject unexpected extra fields.
     if multipart
