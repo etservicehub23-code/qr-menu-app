@@ -2544,3 +2544,22 @@ one rather than deferring that migration.
     (g) Run exactly one codex-oracle prompt confirming the fixes resolve all
         four flagged concerns. Only once approved proceed to M7 deployment
         validation.
+
+- 2026-12-04 (cron): M5 image-resize rework — commit fb15248. Addressed all
+  four oracle-flagged issues from commit 5566961:
+  (a) Decode-time Limits set via image::Limits (max_image_width/height = 4800,
+      max_alloc = 23 MB) before both header-read and full decode passes.
+  (b) Full CPU pipeline wrapped in tokio::task::spawn_blocking, gated by
+      Arc<Semaphore>(4) in AppState (image_semaphore field added to auth.rs,
+      initialized in main.rs, test helper updated in tests.rs).
+  (c) EXIF orientation read from first decoder pass, applied in-place via
+      img.apply_orientation(orientation) before resize.
+  (d) RGBA composited onto white RgbImage canvas before write_to(..., Jpeg).
+  (e) Extra-fields check moved to step 5, before process_image at step 6.
+  cargo build, cargo clippy -- -D warnings, cargo fmt --check all clean.
+  - Oracle review (resident reasoning model): **approved / all four concerns
+    resolved** (confidence high). Minor note: MAX_PIXELS constant name is
+    misleading (it encodes bytes not pixels) but numerically correct. WebP
+    orientation returns NoTransforms by design — acceptable. No correctness
+    gaps remain.
+  - M5 image resizing is now complete. Next run: M7 deployment validation.
