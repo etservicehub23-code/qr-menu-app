@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 use tower_sessions::Session;
 
 pub const USER_ID_KEY: &str = "user_id";
@@ -65,6 +66,8 @@ pub struct AppState {
     pub auth_rate_limiter: Arc<AuthRateLimiter>,
     /// In-memory scan buffer: restaurant_id → pending count. Flushed to DB by background task.
     pub scan_buffer: Arc<Mutex<HashMap<i64, u32>>>,
+    /// Limits concurrent image decode+resize operations to avoid saturating Tokio worker threads.
+    pub image_semaphore: Arc<Semaphore>,
 }
 
 #[derive(Template)]

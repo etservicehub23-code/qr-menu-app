@@ -277,6 +277,8 @@ async fn main() {
 
     let scan_buffer: Arc<Mutex<HashMap<i64, u32>>> = Arc::new(Mutex::new(HashMap::new()));
 
+    let image_semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+
     let state = AppState {
         pool,
         base_url: cfg.base_url,
@@ -284,6 +286,7 @@ async fn main() {
         s3_public_base,
         auth_rate_limiter: Arc::new(auth::AuthRateLimiter::new()),
         scan_buffer: scan_buffer.clone(),
+        image_semaphore,
     };
 
     // Flush buffered scan counts to menu_scans every 30 seconds.

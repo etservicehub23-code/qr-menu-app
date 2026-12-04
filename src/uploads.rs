@@ -5,7 +5,12 @@ use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect};
 use image::imageops::FilterType;
+use image::metadata::Orientation;
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use object_store::path::Path as S3Path;
+use std::io::Cursor;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use tower_sessions::Session;
 use uuid::Uuid;
 
@@ -14,6 +19,12 @@ const MAX_CSRF_FIELD_BYTES: usize = 512;
 
 /// Maximum bytes accepted for a photo upload (5 MB).
 const MAX_PHOTO_BYTES: usize = 5 * 1024 * 1024;
+
+/// Maximum pixel dimension for uploaded images (longest side).
+const MAX_DIMENSION: u32 = 1200;
+
+/// Hard limit on decoded pixel count to bound memory regardless of format.
+const MAX_PIXELS: u64 = MAX_DIMENSION as u64 * MAX_DIMENSION as u64 * 4;
 
 /// Detect image type from magic bytes. Returns the file extension or None.
 /// Accepted: JPEG, PNG, WebP. SVG and all other types are rejected.
@@ -29,41 +40,118 @@ fn detect_image_ext(data: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Maximum pixel dimension for uploaded images (longest side).
-const MAX_DIMENSION: u32 = 1200;
+fn image_format_for_ext(ext: &str) -> Option<ImageFormat> {
+    match ext {
+        "jpg" => Some(ImageFormat::Jpeg),
+        "png" => Some(ImageFormat::Png),
+        "webp" => Some(ImageFormat::WebP),
+        _ => None,
+    }
+}
 
-/// Decode `data`, resize to fit within MAX_DIMENSION on each axis if needed,
-/// and return the final bytes plus the output extension.
+/// Decode, orient, resize (if needed), and re-encode as JPEG.
 ///
-/// Images already within bounds are returned unchanged (original bytes, original ext).
-/// Oversized images are downscaled with Lanczos3 and re-encoded as JPEG (quality 75).
-/// WebP and PNG originals are converted to JPEG when a resize is required.
-fn maybe_resize(
+/// Enforces decode-time limits before allocating pixel memory, applies EXIF
+/// orientation, composites RGBA onto white before JPEG encoding, and runs the
+/// whole CPU-bound path inside `spawn_blocking` while holding one permit from
+/// `sem` to bound parallelism.
+async fn process_image(
     data: Vec<u8>,
     original_ext: &'static str,
+    sem: Arc<Semaphore>,
 ) -> Result<(Vec<u8>, &'static str), (StatusCode, &'static str)> {
-    let img = image::load_from_memory(&data).map_err(|_| {
+    let format = image_format_for_ext(original_ext)
+        .ok_or((StatusCode::UNPROCESSABLE_ENTITY, "unsupported image format"))?;
+
+    // Acquire permit before entering spawn_blocking so back-pressure is applied
+    // before we touch the thread pool.
+    let permit = sem.acquire_owned().await.map_err(|_| {
         (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "failed to decode image for resizing",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "image processing capacity exceeded",
         )
     })?;
 
-    if img.width() <= MAX_DIMENSION && img.height() <= MAX_DIMENSION {
-        return Ok((data, original_ext));
-    }
+    tokio::task::spawn_blocking(move || {
+        // `permit` is moved in and dropped at end of closure — holds the slot for
+        // the full duration of CPU-bound work.
+        let _permit = permit;
 
-    let resized = img.resize(MAX_DIMENSION, MAX_DIMENSION, FilterType::Lanczos3);
-    let mut out = std::io::Cursor::new(Vec::new());
-    resized
-        .write_to(&mut out, image::ImageFormat::Jpeg)
-        .map_err(|_| {
+        let limits = {
+            let mut l = Limits::default();
+            l.max_image_width = Some(MAX_DIMENSION * 4);
+            l.max_image_height = Some(MAX_DIMENSION * 4);
+            l.max_alloc = Some(MAX_PIXELS * 4);
+            l
+        };
+
+        // First pass: read orientation from EXIF without full pixel decode.
+        let orientation = {
+            let mut reader = ImageReader::with_format(Cursor::new(&data[..]), format);
+            reader.limits(limits.clone());
+            let mut decoder = reader.into_decoder().map_err(|_| {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "failed to decode image header",
+                )
+            })?;
+            decoder.orientation().unwrap_or(Orientation::NoTransforms)
+        };
+
+        // Second pass: full decode with limits enforced (data moved in).
+        let mut reader = ImageReader::with_format(Cursor::new(data), format);
+        reader.limits(limits);
+        let img = reader.decode().map_err(|_| {
             (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed to encode resized image",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "failed to decode image; file may be corrupt or too large",
             )
         })?;
-    Ok((out.into_inner(), "jpg"))
+
+        // Apply EXIF orientation in-place (no-op for NoTransforms).
+        let mut img = img;
+        img.apply_orientation(orientation);
+
+        // Check whether resize is needed after orientation (dimensions may have swapped).
+        let img = if img.width() > MAX_DIMENSION || img.height() > MAX_DIMENSION {
+            img.resize(MAX_DIMENSION, MAX_DIMENSION, FilterType::Lanczos3)
+        } else {
+            img
+        };
+
+        // Composite RGBA onto white to avoid silent transparency loss in JPEG.
+        let rgb = {
+            use image::{DynamicImage, RgbImage};
+            let (w, h) = (img.width(), img.height());
+            let rgba = img.into_rgba8();
+            let mut canvas = RgbImage::from_pixel(w, h, image::Rgb([255u8, 255, 255]));
+            for (x, y, px) in rgba.enumerate_pixels() {
+                let alpha = px[3] as f32 / 255.0;
+                let r = (px[0] as f32 * alpha + 255.0 * (1.0 - alpha)) as u8;
+                let g = (px[1] as f32 * alpha + 255.0 * (1.0 - alpha)) as u8;
+                let b = (px[2] as f32 * alpha + 255.0 * (1.0 - alpha)) as u8;
+                canvas.put_pixel(x, y, image::Rgb([r, g, b]));
+            }
+            DynamicImage::ImageRgb8(canvas)
+        };
+
+        let mut out = Cursor::new(Vec::new());
+        rgb.write_to(&mut out, ImageFormat::Jpeg).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed to encode image as JPEG",
+            )
+        })?;
+
+        Ok::<_, (StatusCode, &'static str)>((out.into_inner(), "jpg"))
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "image processing panicked",
+        )
+    })?
 }
 
 /// Accepts a multipart photo upload for a menu item and stores it in S3.
@@ -72,9 +160,10 @@ fn maybe_resize(
 ///   1. authenticity_token — CSRF token; bounded read (512 bytes max).
 ///   2. photo              — image file; streamed with 5 MB hard cap.
 ///
-/// Extra fields beyond these two are rejected.
+/// Extra fields beyond these two are rejected (checked before image processing).
 ///
-/// Ordering: auth -> CSRF (bounded read) -> ownership -> file read + upload.
+/// Ordering: auth -> CSRF (bounded read) -> ownership -> file read -> MIME ->
+///           extra-fields check -> image processing -> S3 -> DB.
 pub async fn upload_photo(
     State(state): State<AppState>,
     session: Session,
@@ -163,10 +252,7 @@ pub async fn upload_photo(
         "unsupported image type; only JPEG, PNG, and WebP are accepted",
     ))?;
 
-    // 4b. Resize to max 1200px if needed; oversized images are re-encoded as JPEG.
-    let (photo_buf, ext) = maybe_resize(photo_buf, ext)?;
-
-    // 5. Reject unexpected extra fields.
+    // 5. Reject unexpected extra fields BEFORE expensive image processing.
     if multipart
         .next_field()
         .await
@@ -176,7 +262,11 @@ pub async fn upload_photo(
         return Err((StatusCode::BAD_REQUEST, "unexpected extra multipart fields"));
     }
 
-    // 6. Fetch the existing photo_url with explicit error propagation.
+    // 6. Decode, orient, resize, and re-encode — CPU-bound, runs in spawn_blocking.
+    let (photo_buf, ext) =
+        process_image(photo_buf, ext, Arc::clone(&state.image_semaphore)).await?;
+
+    // 7. Fetch the existing photo_url with explicit error propagation.
     //    Scoped by owner_id (guarded SELECT) so a concurrent ownership change is safe.
     let old_photo_url: Option<String> = sqlx::query_scalar(
         "SELECT mi.photo_url
@@ -192,7 +282,7 @@ pub async fn upload_photo(
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "database error"))?
     .flatten();
 
-    // 7. Upload the new S3 object FIRST. Only proceed to DB update if upload succeeds.
+    // 8. Upload the new S3 object FIRST. Only proceed to DB update if upload succeeds.
     let object_key = format!("menu-items/{item_id}/{}.{ext}", Uuid::new_v4());
     let s3_path = S3Path::from(object_key.as_str());
     let payload = object_store::PutPayload::from(photo_buf);
@@ -203,7 +293,7 @@ pub async fn upload_photo(
         )
     })?;
 
-    // 8. Update DB (guarded: item must still belong to this owner). Check exactly 1 row affected.
+    // 9. Update DB (guarded: item must still belong to this owner). Check exactly 1 row affected.
     //    If the update fails or the item no longer exists, clean up the uploaded object.
     let new_photo_url = format!("{}/{}", state.s3_public_base, object_key);
     let update_result = sqlx::query(
@@ -233,7 +323,7 @@ pub async fn upload_photo(
         ));
     }
 
-    // 9. DB update confirmed; now best-effort delete the old S3 object.
+    // 10. DB update confirmed; now best-effort delete the old S3 object.
     if let Some(url) = old_photo_url
         && let Some(key) = url.strip_prefix(&format!("{}/", state.s3_public_base))
         && let Err(e) = state.s3.delete(&S3Path::from(key)).await

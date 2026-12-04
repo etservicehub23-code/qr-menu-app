@@ -25,6 +25,7 @@ async fn menu_test_app(pool: PgPool) -> Router {
         s3_public_base: "http://localhost:9000/test".to_string(),
         auth_rate_limiter: Arc::new(crate::auth::AuthRateLimiter::new()),
         scan_buffer: Arc::new(Mutex::new(HashMap::new())),
+        image_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
     };
     Router::new()
         .route("/m/{slug}", get(crate::menu::public_menu))
