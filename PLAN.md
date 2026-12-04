@@ -2496,3 +2496,51 @@ one rather than deferring that migration.
     dimension (e.g. 1200px wide, preserving aspect ratio) before uploading
     to S3. M7 deployment validation is a separate, larger concern deferred
     to a future run after M5 resizing is done.
+
+- 2026-12-04 (cron): M5 image resizing oracle review — commit 5566961 (by
+  Dr. Torres) added `image = "0.25"` to Cargo.toml and `maybe_resize()` to
+  `src/uploads.rs`. It calls `image::load_from_memory`, checks dimensions,
+  and if oversized calls `img.resize(1200, 1200, Lanczos3)` + re-encodes to
+  JPEG. `cargo build` was clean. This cron run ran the mandatory oracle review.
+  - Oracle verdict: **flagged / rework required** (confidence high). "Rework;
+    do not close M5 or proceed to new work." Two high-severity issues and two
+    medium issues found:
+    1. **High — unbounded decode-time memory**: `load_from_memory` decodes
+       before checking dimensions. A valid 419 KB PNG at 10,000x10,000 pixels
+       requires ~400 MB of decoded pixels. The locked `image 0.25.10` has a
+       512 MiB best-effort allocation limit (not a hard ceiling). The 5 MiB
+       compressed-input cap does NOT safely bound decoded memory.
+       Fix: set explicit decoder limits (dimension + pixel-count limits) using
+       `image::Limits` / `ImageReader::with_limits` before decoding; also add
+       a header-decode dimension check before full-pixel allocation.
+    2. **High — CPU work blocks Tokio async workers**: `load_from_memory`,
+       `resize(Lanczos3)`, and `write_to` all run synchronously inside the
+       async handler. Concurrent uploads block other requests. Fix: wrap the
+       full decode+resize+encode pipeline in `tokio::task::spawn_blocking`
+       (with bounded concurrency to prevent excessive parallel CPU work).
+    3. **Medium — EXIF orientation not applied**: the helper does not call
+       `apply_orientation()` before re-encoding, so resized phone photos can
+       display sideways. Fix: apply EXIF orientation before resize.
+    4. **Medium — transparency drops silently**: RGBA inputs converted to JPEG
+       drop alpha without compositing (silent RGB exposure). Fix: composite
+       transparent images onto a white background before JPEG encoding.
+    Oracle recommended pipeline: decoder limits -> dimension check -> decode
+    -> orientation correction -> resize -> transparency handling -> encode,
+    all wrapped in spawn_blocking with bounded concurrency.
+  - Per working agreement, this is a flagged step. **Do not proceed to new
+    work.** Next run must revise `src/uploads.rs::maybe_resize`:
+    (a) Set `image::Limits` (dimension + pixel-count) before decode using
+        `ImageReader::with_limits`.
+    (b) Wrap full decode+orientation+resize+encode in `tokio::task::spawn_blocking`
+        with a `Semaphore` in AppState bounding concurrent CPU work.
+    (c) Apply EXIF orientation via `auto_orient()` or `apply_orientation` before
+        resizing.
+    (d) Composite RGBA onto white before `write_to(..., Jpeg)` to handle
+        transparency explicitly.
+    (e) Move the extra-fields check before `maybe_resize` so body scans are
+        rejected before expensive processing.
+    (f) `cargo build`, `cargo clippy --locked -D warnings`, `cargo fmt --check`
+        all clean before commit.
+    (g) Run exactly one codex-oracle prompt confirming the fixes resolve all
+        four flagged concerns. Only once approved proceed to M7 deployment
+        validation.
